@@ -1,6 +1,7 @@
 """One owned runtime per user. M1 stays unchanged and never receives public auth."""
 
 import asyncio
+import time
 from contextlib import contextmanager
 from contextvars import ContextVar
 import fcntl
@@ -9,7 +10,7 @@ import re
 from pathlib import Path
 import secrets
 import threading
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import httpx
 
@@ -19,6 +20,8 @@ from ..auth.control import PrincipalContext
 from ..auth.oidc import AuthFailure
 from ..sending import SendError
 from ..storage import Store
+from ..diagnostics import REASONS
+from .probe_budget import ProbeBudget, CURRENT_PROBE
 from .policy import Lease, MailPolicy
 
 CURRENT = ContextVar("mail_owner_lease", default=None)
@@ -43,6 +46,9 @@ class ScopedStore(Store):
         if lease is None or lease.account_id != account_id:
             raise AuthFailure("owner_context_required", 403)
         with self.policy.guard(lease):
+            budget = CURRENT_PROBE.get()
+            if budget is not None:
+                budget.check()
             return super().sync(account_id, snapshots, limit)
 
 
@@ -65,7 +71,7 @@ class ScopedVault:
 class MailRuntime:
     """No network factory defaults. Transports are server-injected, never HTTP supplied."""
 
-    def __init__(self, control, root: Path, transports=None, online_authorize=None):
+    def __init__(self, control, root: Path, transports=None, online_authorize=None, image_proxy=None):
         self.control, self.policy = control, MailPolicy(control)
         self.root = Path(root).resolve()
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -77,7 +83,9 @@ class MailRuntime:
             raise RuntimeError("mail_runtime_already_owned") from None
         self.transports = transports
         self.online_authorize = online_authorize
+        self.image_proxy = image_proxy
         self.slots = {}
+        self.sync_attempts = {}
         self.lock = threading.RLock()
         self.stop_event = threading.Event()
         self.worker = None
@@ -372,6 +380,14 @@ class MailRuntime:
                         )
         return {"id": account["id"], "provider": provider, "email": email, "enabled": True}
 
+    @staticmethod
+    def reading_links(value, lease):
+        if isinstance(value, dict):
+            for message in value.get("messages", []):
+                if message.get("html_body") and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", message.get("id", "")):
+                    message["html_document"] = f"/mail/accounts/{lease.account_id}/messages/{message['id']}/html"
+        return value
+
     async def dispatch(self, lease, method, tail, query="", body=b""):
         self.require_transports()
         self.require_operation(method, tail, self.principal(lease))
@@ -413,16 +429,28 @@ class MailRuntime:
                     )
             with self.policy.guard(lease):
                 pass
-            value = response.json()
+            value = self.reading_links(response.json(), lease)
             if response.status_code >= 400:
                 value = {"code": "mail_operation_failed"}
             return response.status_code, value
 
+        sync_key = (lease.user_id, lease.account_id)
+        sync_id = json.loads(body or b"{}").get("operation_id") if method == "POST" and tail == "sync" else None
+        if sync_id is not None:
+            try:
+                sync_id = str(UUID(sync_id))
+            except (ValueError, TypeError, AttributeError):
+                raise AuthFailure("invalid_mail_request", 422) from None
+        sync_id = sync_id or (str(uuid4()) if method == "POST" and tail == "sync" else None)
         if self.real_mail:
             if not slot.execution.acquire(blocking=False):
                 raise AuthFailure("mail_busy", 409)
         else:
             await anyio.to_thread.run_sync(slot.execution.acquire)
+        sync_budget = ProbeBudget(90) if self.real_mail and method == "POST" and tail == "sync" else None
+        if method == "POST" and tail == "sync":
+            with self.control.lock:
+                self.sync_attempts[sync_key] = {"state": "running", "operation_id": sync_id}
         try:
             with scope(lease), self.policy.guard(lease):
                 pass
@@ -462,7 +490,8 @@ class MailRuntime:
                 async with httpx.AsyncClient(
                     transport=httpx.ASGITransport(app=slot.app), base_url="http://127.0.0.1:8765"
                 ) as client:
-                    with span("core"):
+                    from contextlib import nullcontext
+                    with span("core"), sync_budget if sync_budget else nullcontext():
                         response = await client.request(
                             method,
                             "/api/accounts/" + lease.account_id + "/" + tail,
@@ -475,13 +504,27 @@ class MailRuntime:
                         )
                 with self.policy.guard(lease):
                     pass
-                value = response.json()
+                value = self.reading_links(response.json(), lease)
+                if method == "POST" and tail == "sync":
+                    reason = response.headers.get("X-Sync-Reason", "provider_error")
+                    reason = reason if reason in REASONS else "provider_error"
+                    code = ("sync_timeout" if sync_budget and time.monotonic() >= sync_budget.deadline else
+                            {"network_timeout":"sync_timeout", "dns_failed":"sync_dns_failed", "authentication_failed":"sync_auth_failed",
+                             "network_io":"sync_network_failed", "connection_lost":"sync_network_failed", "tls_failed":"sync_tls_failed", "tls_verification_failed":"sync_tls_failed"}.get(reason, "sync_imap_failed" if response.status_code == 502 else "mail_operation_failed"))
+                    with self.control.lock:
+                        self.sync_attempts[sync_key] = {"state": "succeeded" if response.status_code < 400 else "failed", "code": code if response.status_code >= 400 else "", "operation_id": sync_id}
+                    if response.status_code >= 400:
+                        value = {"code": code}
                 if response.status_code >= 400:
                     # Never forward transport/exception descriptions from an adapter.
                     value = {k: v for k, v in value.items() if k in {"code", "send", "active_thread_id"}}
                     value.setdefault("code", "mail_operation_failed")
                 return response.status_code, value
         finally:
+            if method == "POST" and tail == "sync":
+                with self.control.lock:
+                    if self.sync_attempts.get(sync_key, {}).get("state") == "running":
+                        self.sync_attempts[sync_key] = {"state":"failed", "code":"sync_interrupted", "operation_id":sync_id}
             slot.app.state.sent_service.scope = None
             slot.execution.release()
 
@@ -607,6 +650,8 @@ class MailRuntime:
         self.worker.start()
 
     def close(self):
+        if self.image_proxy is not None:
+            self.image_proxy.close()
         self.stop_event.set()
         if self.worker:
             self.worker.join(timeout=30)

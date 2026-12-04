@@ -89,7 +89,7 @@ test('actual message component escapes body, subject, participants and attachmen
     const compiled = ts.transpileModule(readFileSync(new URL(`../src/${file}.tsx`,import.meta.url),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX,esModuleInterop:true}}).outputText;
     const loaded={exports:{}};new Function('require','module','exports',compiled)(require,loaded,loaded.exports);visualModules['./'+file]=loaded.exports;
   }
-  const localRequire = name => visualModules[name] || (name === './ui' ? uiModule.exports : name === './performance' ? timings : name === './api' ? api : name === './helpers' ? helpers : name === './sending' ? sending : ['./DurableComposer', './OfflineRecovery', './WebAccountAccess','./DeveloperPanel','./RecoverySettings','./SecuritySettings','./PersonalMailSettings','./DeviceSettings'].includes(name) ? { default: () => null } : ['./preferences','./web-api','./web-recovery'].includes(name) ? {} : name === './recovery' ? {} : name === './messages' ? {} : require(name));
+  const localRequire = name => visualModules[name] || (name === './ui' ? uiModule.exports : name === './performance' ? timings : name === './api' ? api : name === './helpers' ? helpers : name === './sending' ? sending : ['./MailHtmlViewer','./DurableComposer', './OfflineRecovery', './WebAccountAccess','./DeveloperPanel','./RecoverySettings','./SecuritySettings','./PersonalMailSettings','./DeviceSettings'].includes(name) ? { default: () => null } : ['./preferences','./web-api','./web-recovery'].includes(name) ? {} : name === './recovery' ? {} : name === './messages' ? {} : require(name));
   new Function('require', 'module', 'exports', outputText)(localRequire, module, module.exports);
   const injection = '<img src="https://tracking.invalid/x" onerror="alert(1)">';
   const message = {
@@ -587,4 +587,109 @@ test('session dates reject epoch, missing, malformed, millisecond and implausibl
   }
   const label=helpers.sessionStartedLabel(Date.UTC(2026,11,2,9)/1000,now);
   assert(label.startsWith('вход '));assert(label.includes('2026'));assert(!label.includes('1970'));
+});
+
+test('mail display normalizes line endings without collapsing authored spaces, quotes or blank lines',()=>{
+ assert.equal(helpers.messageBodyText({body:'a\r\n\r\n> цитата\rb  c &lt;'}),'a\n\n> цитата\nb  c &lt;');
+ const doc=helpers.mailHtmlDocument('<p>safe</p>');
+ assert(doc.includes("default-src 'none'"));assert(doc.includes("img-src data:"));assert(doc.includes('form-action'));
+});
+
+test('onboarding has a dedicated deadline; timeout and late success never repeat POST',async()=>{
+ const originalSet=globalThis.setTimeout,originalClear=globalThis.clearTimeout;
+ const deadlines=[];let calls=0,release,signal;
+ globalThis.setTimeout=(callback,ms)=>{const entry={callback,ms};deadlines.push(entry);return entry;};
+ globalThis.clearTimeout=()=>{};
+ const transport=webApi.createWebTransport('a','family','csrf',()=>{});
+ try{
+  globalThis.fetch=async(_url,options)=>{calls++;signal=options.signal;return new Promise(resolve=>release=resolve);};
+  const pending=transport.request('/onboard',{method:'POST',body:'{}'});
+  assert.equal(deadlines.at(-1).ms,90000);
+  deadlines.at(-1).callback();assert.equal(signal.aborted,true);
+  release({headers:new Headers(),ok:true,json:async()=>({id:'late-account'})});
+  await assert.rejects(pending);assert.equal(calls,1);
+  globalThis.fetch=async()=>({headers:new Headers(),ok:true,json:async()=>({state:'connected',id:'late-account'})});
+  assert.deepEqual(await webApi.inspectOnboarding(transport,'owner@example.test','yandex'),{state:'connected',id:'late-account'});
+  assert.equal(deadlines.at(-1).ms,15000);
+  await transport.request('/accounts');assert.equal(deadlines.at(-1).ms,15000);
+ }finally{transport.dispose();globalThis.setTimeout=originalSet;globalThis.clearTimeout=originalClear;}
+});
+
+test('onboarding reconciliation sends no credentials and rejects stale session results',async()=>{
+ let release,calls=[];
+ globalThis.fetch=async(url,options)=>{calls.push({url,body:options.body});return new Promise(resolve=>release=resolve);};
+ const transport=webApi.createWebTransport('alice','old-family','csrf',()=>assert.fail('stale expiry'));
+ const pending=webApi.inspectOnboarding(transport,' owner@example.test ','mailru');
+ assert.deepEqual(JSON.parse(calls[0].body),{email:'owner@example.test',provider:'mailru'});
+ transport.dispose();release({headers:new Headers(),ok:true,json:async()=>({state:'connected',id:'alice-only'})});
+ await assert.rejects(pending);assert.equal(calls.length,1);
+});
+
+test('onboarding timeout during renewal preflight never starts POST after late renewal',async()=>{
+ const originalSet=globalThis.setTimeout,originalClear=globalThis.clearTimeout;
+ let timer,release,calls=0;
+ globalThis.setTimeout=(callback,ms)=>{assert.equal(ms,90000);timer=callback;return 1;};globalThis.clearTimeout=()=>{};
+ globalThis.fetch=async()=>{calls++;assert.fail('preflight timed out before POST');};
+ const transport=webApi.createWebTransport('a','family','csrf',()=>{},()=>new Promise(resolve=>release=resolve));
+ try{
+  const pending=transport.request('/onboard',{method:'POST',body:'{}'});await Promise.resolve();
+  timer();await assert.rejects(pending);release();await Promise.resolve();assert.equal(calls,0);
+ }finally{transport.dispose();globalThis.setTimeout=originalSet;globalThis.clearTimeout=originalClear;}
+});
+
+test('sync timeout is scoped to explicit refresh and lost ACK is not retried',async()=>{
+ const originalSet=globalThis.setTimeout,originalClear=globalThis.clearTimeout;
+ let abort,deadline,calls=0;
+ globalThis.setTimeout=(callback,ms)=>{abort=callback;deadline=ms;return 1;};globalThis.clearTimeout=()=>{};
+ globalThis.fetch=async(_path,options)=>{calls++;return new Promise((_resolve,reject)=>options.signal.addEventListener('abort',()=>reject(new DOMException('timeout','AbortError'))));};
+ const transport=webApi.createWebTransport('a','s','csrf',()=>{});
+ try{
+  const pending=transport.request('/accounts/a/sync',{method:'POST',body:'{}'});assert.equal(deadline,120000);abort();
+  await assert.rejects(pending,error=>error.code==='request_timeout');assert.equal(calls,1);
+  globalThis.fetch=async()=>({headers:new Headers(),ok:true,json:async()=>({state:'running'})});
+  await transport.request('/accounts/a/sync-status');assert.equal(deadline,15000);
+ }finally{transport.dispose();globalThis.setTimeout=originalSet;globalThis.clearTimeout=originalClear;}
+});
+
+test('legacy blocked-image projections become compact without changing stored body',()=>{
+ const html='<p>Текст</p><span>[Изображение заблокировано]</span>';
+ const doc=helpers.mailHtmlDocument(html);
+ assert(doc.includes('class="blocked-image"'));assert(doc.includes('aria-label="Изображение заблокировано"'));
+ assert.equal(html,'<p>Текст</p><span>[Изображение заблокировано]</span>');
+});
+
+test('HTML measurement accepts only matching opaque child, exact size schema and bounded integer values',()=>{
+ const source={},id='00000000-0000-4000-8000-000000000001';
+ const event={source,origin:'null',data:{id,height:900,width:700}};
+ assert.deepEqual(helpers.acceptMailMeasurement(event,source,id),{height:900,width:700});
+ for(const change of [{source:{}},{origin:'https://example.test'},{data:null},{data:[]},{data:{id,height:1,width:1,url:'https://example.test'}},{data:{id:'stale',height:1,width:1}},...[-1,0,1.5,NaN,Infinity,1000001,'900'].map(height=>({data:{id,height,width:700}})),...[-1,0,100001,'700'].map(width=>({data:{id,height:900,width}}))])assert.equal(helpers.acceptMailMeasurement({...event,...change},source,id),null);
+ assert.equal(helpers.acceptMailMeasurement(event,null,id),null);
+});
+
+test('bounded display guard never changes source and never admits sender script in a hash-enabled document',()=>{
+ assert(helpers.htmlDisplayAllowed('<p>Кириллица</p>'.repeat(4096)));
+ for(const content of ['<p>x</p>'.repeat(4097),'<div>'.repeat(65)+'x'+'</div>'.repeat(65),'x'.repeat(3*1024*1024+1),'<script integrity="sha256-same">bad()</script>','<meta http-equiv="refresh">']){
+  const doc=helpers.mailHtmlDocument(content,'light','00000000-0000-4000-8000-000000000001');
+  assert(!helpers.htmlDisplayAllowed(content));assert(doc.includes(helpers.MAIL_DISPLAY_NOTICE));assert(!doc.includes(content));
+ }
+ const doc=helpers.mailHtmlDocument('<p>Safe</p>','light','00000000-0000-4000-8000-000000000001');
+ assert(doc.includes("script-src '"+helpers.MAIL_MEASURER_HASH+"'"));
+ assert(doc.includes("script-src-attr 'none'"));assert.equal(doc.split('<script>').length,2);
+ assert.equal(helpers.mailHtmlDocument('<p>Safe</p>','light','invalid').includes('<script>'),false);
+});
+
+test('fixed reporter coalesces stable layout, bounds height-feedback bursts and permits normal width changes',async()=>{
+ const {runInNewContext}=await import('node:vm');
+ function simulate(changeWidth){
+  const messages=[],frames=[];let callback,disconnected=false,height=100,width=300,clock=0;
+  const root={get scrollHeight(){return height;},get scrollWidth(){return width;},getBoundingClientRect:()=>({height}),addEventListener:()=>{}};
+  const parent={postMessage:data=>messages.push(data)},window={parent,ResizeObserver:true};
+  class Observer{constructor(cb){callback=cb;}observe(){}disconnect(){disconnected=true;}}
+  runInNewContext(helpers.MAIL_MEASURER,{window,document:{querySelector:()=>({content:'00000000-0000-4000-8000-000000000001'}),getElementById:()=>root},ResizeObserver:Observer,requestAnimationFrame:cb=>frames.push(cb),performance:{now:()=>clock}});
+  frames.shift()();callback();frames.shift()();assert.equal(messages.length,1);
+  for(let i=0;i<200;i++){height++;if(changeWidth)width++;clock+=16;callback();while(frames.length)frames.shift()();}
+  return {messages,disconnected};
+ }
+ const feedback=simulate(false);assert(feedback.disconnected);assert.equal(feedback.messages.at(-1).height,1000000);
+ const resize=simulate(true);assert.equal(resize.disconnected,false);assert.equal(resize.messages.length,201);
 });

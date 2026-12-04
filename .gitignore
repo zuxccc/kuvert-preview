@@ -68,3 +68,7 @@ coverage/
 /.codex/logs/
 /kuvert-design-inputs/
 /kuvert_design_refs/
+
+.test-tools/
+
+.venv

@@ -8,10 +8,12 @@ import { resolve } from 'node:path';
 let browser;
 let unavailable;
 try {
-  const { chromium } = await import('playwright');
-  browser = await chromium.launch({ headless: true, ...(process.env.KUVERT_BROWSER_CHANNEL ? {channel:process.env.KUVERT_BROWSER_CHANNEL} : {}) });
+  const engine=process.env.KUVERT_BROWSER_ENGINE||'chromium';
+  if(!['chromium','firefox'].includes(engine))throw new Error('Unsupported browser engine');
+  const drivers=await import('playwright');
+  browser=await drivers[engine].launch({headless:true,...(engine==='chromium'&&process.env.KUVERT_BROWSER_CHANNEL?{channel:process.env.KUVERT_BROWSER_CHANNEL}:{})});
 } catch {
-  unavailable = 'BLOCKED: Playwright Chromium unavailable; install a browser in a permitted local environment.';
+  unavailable = `BLOCKED: Playwright ${process.env.KUVERT_BROWSER_ENGINE||'chromium'} unavailable; install a browser in a permitted isolated test environment.`;
   if (process.env.REQUIRE_M1_BROWSER === '1') throw new Error(unavailable);
 }
 after(async () => { await browser?.close(); });

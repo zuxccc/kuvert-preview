@@ -1,6 +1,7 @@
-"""Defensive RFC email parsing. HTML is reduced to text, never rendered."""
+"""Defensive RFC email parsing with bounded, isolated HTML display projection."""
 
 from .timing import timed
+from .mail_html import sanitize, raster_uri, content_id, MAX_IMAGES, MAX_IMAGE, plain_projection
 
 import hashlib
 import re
@@ -82,6 +83,8 @@ def normalize(
     # Attached messages/multipart containers are a single attachment, not body
     # text. walk() descends into them and incorrectly mixes their children into
     # the parent message while omitting the container's attachment metadata.
+    images, duplicates, image_bytes = {}, set(), 0
+    rejected_images = {}
     pending = [mail]
     while pending:
         part = pending.pop()
@@ -92,6 +95,23 @@ def normalize(
             pending.extend(reversed(list(part.iter_parts())))
             continue
         payload = part.get_payload(decode=True) or b""
+        cid = content_id(part.get("Content-ID"))
+        if cid:
+            attachment = attachment or part.get_content_maintype() == "image"
+            if cid in duplicates:
+                images.pop(cid, None)
+                rejected_images[cid] = "cid_ambiguous"
+            else:
+                duplicates.add(cid)
+                if image_bytes + len(payload) <= MAX_IMAGES:
+                    uri = raster_uri(payload, part.get_content_type())
+                    if uri:
+                        images[cid] = uri
+                        image_bytes += len(payload)
+                    else:
+                        rejected_images[cid] = "resource_limit" if len(payload) > MAX_IMAGE else "unsupported_type" if part.get_content_type() not in {"image/png", "image/jpeg"} else "invalid_image"
+                else:
+                    rejected_images[cid] = "resource_limit"
         if attachment:
             if part.is_multipart():
                 # A container has no scalar decoded payload. Use its serialized
@@ -121,7 +141,7 @@ def normalize(
     reply_ids = ids(str(mail.get("In-Reply-To", "")))
     references = ids(str(mail.get("References", "")))
     key = hashlib.sha256(f"{account}\0{folder}\0{uidvalidity}\0{uid}".encode()).hexdigest()
-    return Message(
+    message = Message(
         key,
         folder,
         uidvalidity,
@@ -152,3 +172,9 @@ def normalize(
         },
         str(mail.get("List-ID")) if mail.get("List-ID") else None,
     )
+
+    if html:
+        message.html_body = sanitize("\n".join(html), images, remote_resources=message.remote_images, image_status=message.image_status, cid_rejections=rejected_images)
+        if message.html_body and not plain:
+            message.display_body = plain_projection(message.html_body)
+    return message

@@ -17,10 +17,10 @@ export function initializeAppearance() {
     }
   });
 }
-function useTheme() {
-  const [theme, setTheme] = useState<Theme>(() => valid(document.documentElement.dataset.theme || null));
+export function useTheme() {
+  const [theme, setTheme] = useState<Theme>(() => valid(typeof document === 'undefined' ? null : document.documentElement.dataset.theme || null));
   useEffect(() => {
-    const update = () => setTheme(valid(document.documentElement.dataset.theme || null));
+    const update = () => setTheme(valid(typeof document === 'undefined' ? null : document.documentElement.dataset.theme || null));
     window.addEventListener(eventName, update);
     return () => window.removeEventListener(eventName, update);
   }, []);

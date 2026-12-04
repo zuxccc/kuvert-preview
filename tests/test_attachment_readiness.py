@@ -86,7 +86,8 @@ def test_supported_metadata_and_documented_mime_limits(kind):
     expected = {
         "pdf": 1,
         "jpeg": 1,
-        "multiple": 2,
+        "inline": 1,
+        "multiple": 3,
         "forwarded": 1,
         "large": 1,
         "malformed_attachment": 1,
@@ -95,10 +96,12 @@ def test_supported_metadata_and_documented_mime_limits(kind):
     for attachment in result.attachments:
         assert set(attachment) == {"filename", "size", "content_type"}
         assert attachment["size"] > 0
-    # Inline no-filename CID and MIME hierarchy currently aren't retained.
-    # This explicitly records a readiness limit, not successful inline support.
-    if kind == "inline":
-        assert result.attachments == []
+    # This deliberately malformed JPEG is metadata only, never a renderable CID.
+    if kind in {"inline", "multiple"}:
+        assert result.image_status == {"invalid_image": 1}
+        assert 'class="blocked-image"' in result.html_body
+        assert 'data:image/' not in result.html_body
+        assert result.attachments[0]["content_type"] == "image/jpeg"
     assert b"\xff\xd8" not in json.dumps(result.dump()).encode()
     again = normalize(raw, "recipient@example.test", "INBOX", "7", "42", [], "inbox")
     assert again.id == result.id

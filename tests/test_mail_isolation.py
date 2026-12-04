@@ -651,7 +651,7 @@ def test_invalid_sensitive_payload_not_echoed_or_logged(env, caplog):
 
 def test_synthetic_ui_creation_has_no_password_input_and_default_disabled_grants(env):
     c, r, t, a, b = env
-    assert a.call("GET", "/mail/capabilities").json() == {"synthetic_accounts": True, "read_only": False}
+    assert a.call("GET", "/mail/capabilities").json() == {"synthetic_accounts": True, "read_only": False, "remote_image_proxy": False}
     response = a.call(
         "POST", "/mail/synthetic-accounts", {"provider": "yandex", "email": "reader@example.test"}
     )
@@ -830,3 +830,92 @@ def test_old_web_context_cannot_read_new_cookie_owners_account_list(env):
         headers={"Cookie": SESSION_COOKIE + "=" + b.raw, "Origin": ORIGIN, "X-EM-Session": b.p.session_id},
     )
     assert valid.status_code == 200
+
+
+def test_html_cid_payload_follows_owner_and_read_grant(env):
+    import json
+
+    aa, bb = prepared(env)
+    _, runtime, _, alice, bob = env
+    store = runtime.open(runtime.policy.owned(alice.p, aa)['workspace_id']).store
+    row = store.db.execute('SELECT id,payload FROM messages WHERE account_id=? LIMIT 1', (aa,)).fetchone()
+    payload = json.loads(row['payload'])
+    payload['html_body'] = '<p>Private synthetic HTML canary</p>'
+    with store.db:
+        store.db.execute('UPDATE messages SET payload=? WHERE account_id=? AND id=?', (json.dumps(payload), aa, row['id']))
+    chat = alice.call('GET', f'/mail/accounts/{aa}/chats?section=inbox').json()['chats'][0]['id']
+    own = alice.call('GET', f'/mail/accounts/{aa}/chats/{chat}?view=all')
+    assert own.status_code == 200 and 'Private synthetic HTML canary' in own.text
+    assert bob.call('GET', f'/mail/accounts/{aa}/chats/{chat}?view=all').status_code == 404
+    assert 'Private synthetic HTML canary' not in bob.call('GET', f'/mail/accounts/{bb}/chats?section=inbox').text
+    alice.grant(aa, 'interactive_read', False)
+    assert alice.call('GET', f'/mail/accounts/{aa}/chats/{chat}?view=all').status_code == 403
+
+
+def test_isolated_html_document_keeps_inline_css_out_of_parent_policy(env):
+    import json
+    aa, bb = prepared(env)
+    _, runtime, web, alice, bob = env
+    store = runtime.open(runtime.policy.owned(alice.p, aa)['workspace_id']).store
+    row = store.db.execute('SELECT id,payload FROM messages WHERE account_id=? LIMIT 1', (aa,)).fetchone()
+    payload = json.loads(row['payload'])
+    payload['html_body'] = '<p style="background-color:#ffffff;padding:12px">Synthetic HTML document</p>'
+    with store.lock, store.db:
+        store.db.execute('UPDATE messages SET payload=? WHERE account_id=? AND id=?', (json.dumps(payload), aa, row['id']))
+    path = f'/mail/accounts/{aa}/messages/{row["id"]}/html'
+    own = alice.call('GET', path)
+    assert own.status_code == 200 and 'text/html' in own.headers['content-type']
+    assert 'charset=utf-8' in own.headers['content-type']
+    policy = own.headers['content-security-policy']
+    assert "sandbox allow-scripts" in policy and "allow-popups" not in policy
+    from backend.mail_measurement import MEASURER_HASH
+    assert f"script-src '{MEASURER_HASH}'" in policy and "img-src data:" in policy
+    assert "style-src 'unsafe-inline'" in policy and 'allow-same-origin' not in policy
+    assert 'style="background-color:#ffffff;padding:12px"' in own.text
+    assert "style-src 'self' 'sha256-" in alice.call('GET', '/mail/accounts').headers['content-security-policy']
+    measured = alice.call('GET', path + '?measure=00000000-0000-4000-8000-000000000001')
+    assert '<script>' in measured.text
+    assert bob.call('GET', path + '?measure=00000000-0000-4000-8000-000000000001').status_code == 404
+    assert bob.call('GET', path).status_code == 404
+    alice.grant(aa, 'interactive_read', False)
+    assert alice.call('GET', path).status_code == 403
+
+
+def test_image_loading_requires_relay_consent_owner_and_current_grants(env):
+    import json
+    from backend.image_proxy import ImageProxy
+    from backend.mail_html import sanitize
+    from test_mail_reading import PNG
+    aa, bb = prepared(env)
+    _, runtime, _, alice, bob = env
+    store = runtime.open(runtime.policy.owned(alice.p, aa)['workspace_id']).store
+    row = store.db.execute('SELECT id,payload FROM messages WHERE account_id=? LIMIT 1', (aa,)).fetchone()
+    payload = json.loads(row['payload'])
+    resources = {}
+    payload['html_body'] = sanitize('<p>Before</p><img width="120" src="https://images.example.test/logo"><p>After</p>', {}, remote_resources=resources)
+    payload['remote_images'] = resources
+    with store.lock, store.db:
+        store.db.execute('UPDATE messages SET payload=? WHERE account_id=? AND id=?', (json.dumps(payload), aa, row['id']))
+    endpoint = f'/mail/accounts/{aa}/messages/{row["id"]}'
+    assert alice.call('GET', '/mail/capabilities').json()['remote_image_proxy'] is False
+    assert alice.call('POST', endpoint+'/images', {'consent':True}).status_code == 503
+    calls = []
+    def image(url, checkpoint):
+        calls.append(url)
+        checkpoint()
+        return PNG, 'image/png'
+    runtime.image_proxy = ImageProxy(separate_network_confirmed=True, fetcher=image)
+    assert bob.call('POST', endpoint+'/images', {'consent':True}).status_code == 404
+    assert alice.call('POST', endpoint+'/images', {'consent':False}).status_code == 422
+    assert alice.call('POST', endpoint+'/images', {'consent':True,'url':'https://other.example.test/'}).status_code == 422
+    assert not calls
+    result = alice.call('POST', endpoint+'/images', {'consent':True})
+    assert result.status_code == 200 and result.json()['loaded'] == 1
+    view = result.json()['view']
+    document = alice.call('GET', endpoint+'/html?view='+view)
+    assert document.status_code == 200 and 'data:image/png;base64,' in document.text
+    assert 'https://images.example.test' not in document.text
+    assert bob.call('GET', endpoint+'/html?view='+view).status_code == 404
+    alice.grant(aa, 'interactive_read', False)
+    assert alice.call('GET', endpoint+'/html?view='+view).status_code == 403
+    assert calls == ['https://images.example.test/logo']

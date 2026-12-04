@@ -297,6 +297,10 @@ class ImapAdapter:
                     )
                     message.size_bytes = size
                     if metadata_only:
+                        message.display_body = None
+                        message.html_body = None
+                        message.remote_images = {}
+                        message.image_status = {}
                         message.body = ""
                         message.attachments = []  # MIME parts were not fetched or inventoried.
                         message.body_state = "metadata_only"

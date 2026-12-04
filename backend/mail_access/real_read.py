@@ -7,6 +7,7 @@ import socket
 import ssl
 from urllib.parse import urlsplit
 
+from .probe_budget import CURRENT_PROBE
 from ..timing import span
 from ..auth.oidc import AuthFailure
 from ..provider import ImapAdapter
@@ -49,7 +50,9 @@ class ImapEgress:
         context.minimum_version = max(context.minimum_version, ssl.TLSVersion.TLSv1_2)
         checkpoint()
         with span("dns"):
-            answers = self.resolver(
+            budget = CURRENT_PROBE.get()
+            resolve = self.resolver if budget is None else lambda *a, **k: budget.resolve(self.resolver, *a, **k)
+            answers = resolve(
                 host, port, family=socket.AF_UNSPEC, type=socket.SOCK_STREAM, proto=socket.IPPROTO_TCP
             )
         if not answers:
@@ -70,11 +73,18 @@ class ImapEgress:
         raw = self.socket_factory(family, kind, protocol)
         try:
             raw.settimeout(20)
+            if budget is not None:
+                budget.track(raw)
             with span("tcp"):
                 raw.connect(address)  # numeric pinned destination; no second DNS lookup
             checkpoint()
             with span("tls"):
-                return context.wrap_socket(raw, server_hostname=host)
+                if budget is None:
+                    return context.wrap_socket(raw, server_hostname=host)
+                secured = context.wrap_socket(raw, server_hostname=host, do_handshake_on_connect=False)
+                budget.track(secured)
+                secured.do_handshake()
+                return secured
         except BaseException:
             raw.close()
             raise

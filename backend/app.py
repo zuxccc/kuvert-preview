@@ -332,6 +332,7 @@ def create_app(
                 if attempt.stage == "apply_snapshot" and reason == "provider_error":
                     kind, reason = "response", "snapshot_rejected"
                 attempt.fail(kind, reason)
+                headers.update({"X-Sync-Reason": reason, "X-Sync-Error-Type": kind})
                 failed_state()
                 raise HTTPException(502, str(exc), headers=headers) from None
             except HTTPException:

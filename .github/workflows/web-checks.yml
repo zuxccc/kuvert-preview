@@ -1,0 +1,47 @@
+name: Web synthetic checks
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      PYTHON_KEYRING_BACKEND: keyring.backends.fail.Keyring
+      REQUIRE_M1_BROWSER: '1'
+    steps:
+      - name: Fetch this exact public source commit (no stored credentials)
+        shell: bash
+        run: |
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          git init .
+          git remote add origin https://github.com/zuxccc/kuvert-preview.git
+          git fetch --depth=1 origin "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+      - name: Pinned Python and frontend checks
+        shell: bash
+        run: |
+          python3 --version
+          node --version
+          python3 -m venv .venv
+          .venv/bin/python -m pip install -r requirements-web.txt -r requirements-keyring.txt
+          npm ci --prefix frontend
+          npm test --prefix frontend
+          npm run typecheck --prefix frontend
+          npm run build --prefix frontend
+          .venv/bin/python -m pytest -q
+          .venv/bin/ruff check backend scripts tests
+          git diff --check
+      - name: Isolated browser tools and synthetic Chromium/Firefox
+        shell: bash
+        run: |
+          npm install --prefix "$RUNNER_TEMP/kuvert-tools" --no-save --ignore-scripts playwright@1.56.1
+          ln -s "$RUNNER_TEMP/kuvert-tools/node_modules/playwright" frontend/node_modules/playwright
+          node "$RUNNER_TEMP/kuvert-tools/node_modules/playwright/cli.js" install --with-deps chromium firefox
+          cd frontend
+          KUVERT_BROWSER_ENGINE=chromium node --test --test-concurrency=1 tests/kuvert.browser.test.mjs tests/real-read.browser.test.mjs tests/session-renewal.browser.test.mjs tests/reading-layout.browser.test.mjs tests/html-height.browser.test.mjs tests/jury-preview.browser.test.mjs
+          KUVERT_BROWSER_ENGINE=firefox node --test --test-concurrency=1 tests/reading-layout.browser.test.mjs tests/html-height.browser.test.mjs tests/jury-preview.browser.test.mjs

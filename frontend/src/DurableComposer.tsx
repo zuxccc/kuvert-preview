@@ -25,6 +25,7 @@ interface Editor {
 }
 function failure(send:SendRecord){return send.reason_code==='personal_send_rate_limited'?'Лимит отправки: интервал 5 секунд, до 20 попыток в час на аккаунт. Письмо осталось в черновиках.':FAILURE_MESSAGE;}
 export default function DurableComposer(props: Props) {
+  const bodyInput=useRef<HTMLTextAreaElement>(null);
   const { token, account, detail } = props;
   const recovery=props.io?.recovery || localRecovery;
   const {acknowledge,bufferEdit,recoveries,resolveBufferedRequest,removeDeletedRecovery,announceDeleted}=recovery;
@@ -538,18 +539,24 @@ export default function DurableComposer(props: Props) {
     if (channel) channel.onmessage = event => removed(event.data);
     return () => { window.removeEventListener(recovery.events.inspect,inspectEditor); window.removeEventListener(recovery.events.freeze,freeze); window.removeEventListener(recovery.events.unfreeze,unfreeze); window.removeEventListener(recovery.events.deleted,listener); channel?.close(); };
   }, []);
+  useEffect(()=>{
+    const node=bodyInput.current;if(!node)return;
+    const resize=()=>{node.style.height='0px';node.style.height=`${Math.max(30,Math.min(144,window.innerHeight*.22,node.scrollHeight))}px`;};
+    resize();window.addEventListener('resize',resize);
+    return()=>window.removeEventListener('resize',resize);
+  },[content.body,ready,draftChoice]);
   const readonly = !ready || working || locked.current || !!local.length || conflict;
   const historyProblem = draft?.send?.status === 'accepted' && (['failed', 'uncertain'].includes(draft.send.sent_persistence || '') || draft.send.sent_job_state === 'waiting_credentials');
   if (draftOptions.length > 1 && !draftChoice && !draft) return <section className="durable-composer"><h3>Выберите черновик</h3><p>Адреса контакта объединены автоматически. Черновики сохранены отдельно.</p>{draftOptions.map(row => <button key={row.draft_id} onClick={() => void chooseDraft(row.draft_id)}>{row.subject || 'Без темы'} · {row.recipient}</button>)}</section>;
   return <section className="durable-composer" aria-busy={!ready || working} data-draft-id={editor.current.id} data-draft-revision={editor.current.revision} data-draft-state={!ready ? 'loading' : editor.current.seq === editor.current.saved ? editor.current.revision ? 'saved' : 'empty' : 'dirty'} aria-label={detail ? 'Сообщение' : 'Новая переписка'}>
     {(draftOptions.length > 1 || draftOptions.some(row => row.draft_id !== editor.current.id)) && <label>Черновик<select aria-label="Черновик контакта" disabled={working} value={draftOptions.some(row => row.draft_id === editor.current.id) ? editor.current.id : ''} onChange={e => void chooseDraft(e.target.value)}><option value="" disabled>Новое сообщение</option>{draftOptions.map(row => <option key={row.draft_id} value={row.draft_id}>{row.subject || 'Без темы'} · {row.recipient}</option>)}</select></label>}
     {!detail && <h2>Новая переписка</h2>}
-    <div className="compose-module"><div className="composer-context"><span>От: {account.email}</span><span className="keyboard-hint">Ctrl / ⌘ + Enter</span></div>
+    <div className="compose-module"><div className="composer-meta"><div className="composer-context"><span>От: {account.email}{props.session?.real_mail?' · Настоящее письмо':''}</span><span className="keyboard-hint">Ctrl / ⌘ + Enter</span></div>
     <div className="draft-fields">{!detail && <><label>От аккаунта<select aria-label="Аккаунт отправителя" value={account.id} disabled={!ready || working || locked.current} onChange={event => {
       if (window.confirm('Создать отдельную копию черновика для другого аккаунта? Исходник сохранится.')) void copyTo(event.target.value, content);
     }}>{props.accounts.map(a => <option key={a.id} value={a.id}>{a.email}</option>)}</select></label>
       <label>Кому<input aria-label="Получатель" value={content.recipient_text} readOnly={!!detail || readonly} maxLength={320} onChange={e => change({ recipient_text: e.target.value })} /></label></>}
-      {detail && <label>Тема переписки<select aria-label="Тема переписки" value={content.mode === 'new' ? content.topic_chosen === false ? '' : '__new__' : content.compose_thread_id || ''} disabled={readonly} onChange={e => {
+      {detail && <label className="active-topic"><span className="sr-only">Тема переписки</span><select aria-label="Тема переписки" value={content.mode === 'new' ? content.topic_chosen === false ? '' : '__new__' : content.compose_thread_id || ''} disabled={readonly} onChange={e => {
         const thread = detail.threads.find(t => t.id === e.target.value);
         const target = thread ? detail.messages.filter(m => m.thread_id === thread.id && m.message_id).at(-1) : undefined;
         change({ mode: thread ? 'continue' : 'new', topic_chosen:true, recipient_text: destination(target), compose_thread_id: thread?.id || null,
@@ -560,10 +567,8 @@ export default function DurableComposer(props: Props) {
       {content.mode === 'reply' && <><small>Ответ на выбранное письмо</small><button disabled={readonly} onClick={() => change({ mode: 'continue', reply_message_id: null })}>Снять выбор письма для ответа</button></>}
     </div>
     {detail && content.mode !== 'new' && (detail.chat.addresses?.length || 0) > 1 && <small className="compose-destination" aria-label="Адрес ответа">Ответ: {content.recipient_text}</small>}
-    {props.session?.real_mail&&<small className="compose-destination">Настоящее письмо · {account.email}</small>}
-    <div className="composer"><textarea aria-label="Черновик сообщения" placeholder="Сообщение…" maxLength={100000} rows={3} value={content.body} readOnly={readonly} onChange={e => change({ body: e.target.value })} onKeyDown={e => { if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); void send(); } }} />
-</div>
-    <div className="composer-toolbar"><small role="status" aria-label="Состояние черновика">{savedLabel}</small><div className="composer-toolbar-actions">{!readonly && (editor.current.revision > 0 || hasUserContent(content)) && (!draft?.send || draft.send.status === 'failed') && <Menu label="Меню черновика"><button role="menuitem" onClick={() => void discard()}>Удалить черновик</button></Menu>}<button className="send-button" aria-label={working ? activity === 'delete' ? 'Удаление черновика' : activity === 'check' ? 'Проверка результата' : 'Отправляется' : 'Отправить сообщение'} aria-busy={working} disabled={!ready || readonly || blocked.current || !!foreignPending.length || !props.session?.sending_enabled || !account.credential_available || !content.body.trim() || !content.recipient_text.trim() || (content.mode !== 'new' && !content.compose_thread_id) || (!!detail && content.mode === 'new' && content.topic_chosen === false)} onClick={() => void send()}>{working ? <span className="send-spinner" /> : <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m3 3 18 9-18 9 4-9Z"/><path d="M7 12h14"/></svg>}</button></div></div>
+    <div className="composer-toolbar"><small role="status" aria-label="Состояние черновика" title={savedLabel}>{savedLabel==='Черновик сохранён'?'Сохранено':savedLabel==='Новый черновик'?'':savedLabel}</small><div className="composer-toolbar-actions">{!readonly && (editor.current.revision > 0 || hasUserContent(content)) && (!draft?.send || draft.send.status === 'failed') && <Menu label="Меню черновика"><button role="menuitem" onClick={() => void discard()}>Удалить черновик</button></Menu>}</div></div>
+    </div><div className="composer"><textarea ref={bodyInput} aria-label="Черновик сообщения" placeholder="Сообщение…" maxLength={100000} rows={1} value={content.body} readOnly={readonly} onChange={e => change({ body: e.target.value })} onKeyDown={e => { if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); void send(); } }} /><button className="send-button" title="Отправить · Ctrl / ⌘ + Enter" aria-label={working ? activity === 'delete' ? 'Удаление черновика' : activity === 'check' ? 'Проверка результата' : 'Отправляется' : 'Отправить сообщение'} aria-busy={working} disabled={!ready || readonly || blocked.current || !!foreignPending.length || !props.session?.sending_enabled || !account.credential_available || !content.body.trim() || !content.recipient_text.trim() || (content.mode !== 'new' && !content.compose_thread_id) || (!!detail && content.mode === 'new' && content.topic_chosen === false)} onClick={() => void send()}>{working ? <span className="send-spinner" /> : <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6"/></svg>}</button></div>
     </div><span className="sr-only" role="status">{working ? activity === 'delete' ? 'Удаляем черновик…' : activity === 'check' ? 'Проверяем результат…' : 'Отправляется…' : savedLabel === 'Черновик сохранён' ? savedLabel : ''}</span><div className="draft-status">{notice && notice !== 'Отправлено' && <p role="alert">{notice}</p>}{historyProblem && <p>Не удалось подтвердить сохранение истории. Отправлять письмо повторно не нужно.</p>}</div>
     {foreignPending.length > 0 && <p role="alert">Есть другая непроверенная попытка отправки в этом аккаунте. <button disabled={working} onClick={async () => {
       const unresolved: RecoveryRecord[] = [];

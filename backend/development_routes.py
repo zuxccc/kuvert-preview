@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, StrictBool, Field
 from .auth.oidc import AuthFailure
 from .mail_access.routes import Connect, model
 from .mail_access.runtime import scope
+from .mail_access.probe_budget import ProbeBudget
 
 
 class MailPolicyInput(BaseModel):
@@ -24,6 +25,12 @@ class PersonalPolicyInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     expected_revision: int = Field(ge=0)
     enabled: StrictBool
+
+
+class OnboardStatus(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    email: str = Field(min_length=3, max_length=254)
+    provider: str = Field(pattern=r"^(yandex|mailru)$")
 
 
 class Onboard(Connect):
@@ -115,6 +122,20 @@ def attach(app, dev, runtime, principal, csrf, fresh):
         await owner(request)
         return await personal_status(request)
 
+    @app.post("/mail/onboard/status")
+    async def onboarding_status(request: Request):
+        p = await owner(request)
+        v = await model(request, OnboardStatus)
+        with dev.store.lock:
+            runtime.policy.session(p.user_id, p.session_id)
+            row = dev.store.db.execute(
+                "SELECT id,enabled FROM connected_accounts WHERE user_id=? AND lower(email)=? AND provider=?",
+                (p.user_id, v.email.strip().lower(), v.provider),
+            ).fetchone()
+            checking = (p.user_id, v.email.strip().lower()) in dev.enrollments
+            state = "checking" if checking else "connected" if row and row["enabled"] else "incomplete" if row else "absent"
+            return {"state": state, **({"id": row["id"]} if row and state == "connected" else {})}
+
     @app.post("/mail/onboard", status_code=201)
     async def onboard(request: Request):
         p = await owner(request, sensitive=True)
@@ -138,7 +159,10 @@ def attach(app, dev, runtime, principal, csrf, fresh):
         aid = account["id"]
         desired = {"interactive_read": v.read, "mail_send": v.send, "sent_persistence": v.sent}
 
+        budget = ProbeBudget()
+
         def checkpoint():
+            budget.check()
             with dev.store.lock:
                 runtime.policy.session(p.user_id, p.session_id)
                 row = runtime.policy.owned(p, aid, enabled=False)
@@ -146,8 +170,9 @@ def attach(app, dev, runtime, principal, csrf, fresh):
                 if row["enabled"] or any(g["enabled"] or g["epoch"] for g in grants):
                     raise AuthFailure("onboarding_changed", 409)
                 transport.enrollment()
+                budget.check()
 
-        def check():
+        def probe():
             checkpoint()
             reader = transport.reader(
                 v.email,
@@ -163,6 +188,10 @@ def attach(app, dev, runtime, principal, csrf, fresh):
                     v.email, v.password.get_secret_value(), provider=v.provider, checkpoint=checkpoint
                 )
             checkpoint()
+
+        def check():
+            with budget:
+                probe()
 
         try:
             await anyio.to_thread.run_sync(check)
@@ -183,7 +212,7 @@ def attach(app, dev, runtime, principal, csrf, fresh):
                         "INSERT OR REPLACE INTO dev_provider_checks VALUES(?,?,?,?,?)",
                         (p.user_id, aid, kind, 1, int(time.time())),
                     )
-        except Exception:
+        except Exception as failure:
             # Only fresh, never-enabled enrollment metadata can be compensated; no mailbox/draft/outbox data existed.
             with dev.store.lock, dev.store.db:
                 row = dev.store.db.execute(
@@ -204,6 +233,8 @@ def attach(app, dev, runtime, principal, csrf, fresh):
                     with slot.store.lock, slot.store.db:
                         slot.store.db.execute("DELETE FROM accounts WHERE id=?", (aid,))
             await owner(request)
+            if isinstance(failure, TimeoutError) or time.monotonic() >= budget.deadline:
+                raise AuthFailure("onboarding_timeout", 504) from None
             raise AuthFailure("connection_failed_permissions_revoked", 502) from None
         return {"id": aid, "connected": True, "permissions": runtime.policy.permissions(p, aid)}
 

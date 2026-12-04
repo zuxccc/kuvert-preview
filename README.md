@@ -1,49 +1,65 @@
-# Куверт / Kuvert
+# Куверт — электронная почта в формате мессенджера
 
-**Электронная почта в формате переписки.** Куверт собирает письма одного контакта в чат, сохраняя настоящие email-цепочки: ответ продолжает выбранную тему, новая тема начинает независимую цепочку.
+В обычной почте разговор с человеком разбивается на множество тем. Куверт собирает письма контакта в одну переписку и сохраняет настоящие email-ветки: **Ответить** продолжает выбранную цепочку, **Новая тема** начинает независимую.
 
-В обычной почте переписка с человеком разбивается на множество тем. Куверт объединяет контактный контекст, но не теряет связь писем и не объединяет цепочки только по совпадению Subject.
+![Куверт Web: вымышленные контакты и письма](docs/screenshots/light.png)
 
-![Web: светлая тема, синтетические данные](docs/screenshots/light.png)
+**Web source preview для ознакомления.** Это работающий код и настоящие кадры собранного React UI с синтетическими данными. Публичный почтовый сервер и готовый Desktop installer здесь не размещены.
 
-[Тёмная тема](docs/screenshots/dark.png) · [Запуск Web](WEB_SETUP.md) · [Windows Desktop](DESKTOP_SETUP.md)
+[Запустить Web локально](WEB_SETUP.md) · [Архитектура](ARCHITECTURE.md) · [Безопасность](SECURITY.md) · [Разработка](DEVELOPMENT.md)
 
-## Что работает
+## Что реализовано
 
-- Несколько аккаунтов Яндекс/Mail.ru, переключение аккаунтов и контактные чаты.
-- Inbox/Dialogs — представления переписок; групповые переписки выделяются консервативно.
-- Plain-text чтение, новая переписка, Reply/Continue/New Topic и сохранение активной темы.
-- Durable drafts, revisions/CAS, reload/recovery и явный конфликт вкладок вместо потери текста.
-- Общий MIME/SMTP engine, исходный send UUID, Outbox и независимый Sent ledger/reconciliation. Unknown outcome не вызывает автоматическую повторную отправку.
-- Web: Keycloak/OIDC/MFA, username registration, recovery codes, remembered login, профильные permissions и изоляция workspace.
-- Desktop: локальный Mail Core и данные, private pipe IPC, Windows Credential Manager либо явно выбранные memory-only credentials. Локальная почта не требует нашего VPS.
+- Почтовые подключения Яндекс и Mail.ru, переключение аккаунтов и контактные чаты.
+- Входящие и диалоги; внутри чата — входящие письма или вся доступная история.
+- Несколько независимых тем в одной контактной переписке, Reply/Continue/New Topic и сохранение активной ветки. Совпадение Subject не объединяет цепочки.
+- Plain-text и HTML-чтение: allowlist sanitizer, opaque sandbox, таблицы и безопасные inline styles. Разрешён только фиксированный CSP-hashed измеритель высоты, а не JavaScript отправителя.
+- Поддерживаемые встроенные PNG/JPEG из MIME CID. Внешние изображения заблокированы по умолчанию; безопасный внешний relay в локальном Preview не настроен.
+- Полная высота HTML в Web, сворачивание письма и отдельный горизонтальный скролл широкого содержимого; для больших/сложных писем есть безопасный fallback.
+- Компактный растущий composer, кнопка отправки внутри поля, autosave и восстановление черновиков. Конфликты вкладок обрабатываются явно.
+- Ручная синхронизация с отдельным ограниченным бюджетом ожидания и проверкой результата после потерянного ответа. Кешированная история остаётся доступной.
+- SMTP, Outbox и Sent: исходный UUID, durable source и отдельный статус сохранения Sent. Неизвестный результат не вызывает слепую повторную отправку.
+- Keycloak/OIDC, username registration, MFA, recovery codes, Remember Me, доверенные устройства, изоляция профилей и независимые разрешения аккаунта.
 
-![Desktop frontend: синтетический IPC, настройки темы](docs/screenshots/desktop.png)
+## Интерфейс
 
-Скриншоты получены из собранного работающего React UI. Письма и аккаунты вымышлены. Desktop-кадр показывает настоящий frontend entry с synthetic IPC; он не доказывает проверку native window или нового installer.
+![Тёмная тема](docs/screenshots/dark.png)
 
-## Стек и устройство
+![Синтетическое HTML-письмо с таблицей и встроенным CID-изображением](docs/screenshots/html.png)
 
-React18 + TypeScript + Vite; Python/FastAPI и SQLite; Keycloak; Tauri2 с packaged Python sidecar на Windows. Web и Desktop используют общие UI/composer и Mail Core, но отдельные session/transport adapters. [Архитектура](ARCHITECTURE.md).
+<img src="docs/screenshots/mobile.png" alt="Мобильная адаптация Web, вымышленные данные" width="390">
 
-Для уже настроенной Web development-среды достаточно:
+Сценарий генерации кадров сохранён в [тесте Web Preview](frontend/tests/jury-preview.browser.test.mjs); MIME/CID fixture создаётся [локальным генератором](scripts/preview/generate_fixtures.py). Ни один кадр не содержит настоящую почту и не является изображением Windows installer.
+
+## Технологии и устройство
+
+React18 + TypeScript + Vite; FastAPI/Python3.12; SQLite; Keycloak26.8.2. BFF проверяет профиль, сессию, устройство, владельца и purpose grants. Общий Mail Core отвечает за MIME, threading, IMAP/SMTP, черновики и Outbox/Sent. Frontend не хранит пароли почты или OIDC-токены.
+
+[ARCHITECTURE](ARCHITECTURE.md) · [точный состав экспорта](SOURCE_INVENTORY.md) · [third-party notices](THIRD_PARTY_NOTICES.md).
+
+## Локальный запуск
+
+После установки зависимостей и подготовки официального Keycloak archive:
 
 ```sh
+npm run build --prefix frontend
 ./scripts/dev up
 ```
 
-UI по умолчанию: `https://127.0.0.1:19443`. Для новой машины — [WEB_SETUP](WEB_SETUP.md); для Windows — [DESKTOP_SETUP](DESKTOP_SETUP.md). [Разработка и тесты](DEVELOPMENT.md).
+Приложение: **https://127.0.0.1:19443**. Нужны Python/Node/Java, локальное доверие TLS и собственная настройка новой development-среды — полная инструкция в [WEB_SETUP](WEB_SETUP.md). Команда не является production deployment.
 
-## Ограничения
+## Ограничения Preview
 
-Это source-only Preview, не production mail service. Нет HTML viewer, rich-text/attachments compose, полноценного поиска, local read/unread, автодополнения и Push. Полный To/Cc/Bcc/Reply All composer пока не заявляется. IMAP-папки в настройках информационные.
-
-Desktop SQLite пока не шифруется приложением; Web хранит серверный кеш, черновики и evidence отправки. Encrypted vault не скрывает разблокированные данные от активного сервера. SMTP accepted не означает доставку; logout/revoke не является удалённым стиранием данных. [Security](SECURITY.md).
-
-Непроверенный Windows installer здесь не публикуется. Public Web deployment и binary release имеют отдельные gates; Windows workflows в этом source-only репозитории заблокированы от выполнения.
+- Это исходники для просмотра и локального запуска, не размещённый публичный сервис.
+- Web сохраняет кеш писем, черновики и evidence на сервере. Почтовое содержимое SQLite пока не шифруется приложением; E2EE не заявляется. Разблокированные данные доступны работающему BFF.
+- Remote images, произвольные IMAP-папки, загрузка вложений и rich-text compose не заявляются готовыми. HTML/CSS поддерживается ограниченным безопасным набором; старые усечённые проекции не восстанавливаются автоматически.
+- Строгий sandbox блокирует popup-ссылки внутри HTML. Большие письма могут использовать ограниченный внутренний скролл или обычный текст.
+- Группы доступны для чтения; полный To/Cc/Bcc/Reply All composer, поиск и локальный read/unread ещё не реализованы.
+- SMTP acceptance не означает доставку. Logout/revoke не стирает данные на offline-устройствах и не отзывает пароль приложения у провайдера.
+- Полное развёртывание с чистого Python/Keycloak окружения не подтверждено: offline wheels недоступны. Чистая установка frontend и проверка кода выполнялись отдельно; детали в [DEVELOPMENT](DEVELOPMENT.md).
 
 ## Дальше
 
-Безопасное HTML-чтение, local read/unread, поиск, подсказки адресатов/тем и контекстные меню; затем улучшение локальной защиты данных и минимизация серверного хранения. Эти функции не имитируются текущим интерфейсом.
+Локальный read/unread, настоящий поиск, подсказки адресатов и тем, контекстные меню; затем шифрование кеша, минимизация серверного содержимого и отдельная подготовка безопасного публичного Web deployment. Эти возможности не имитируются текущим UI.
 
-Авторские права сохраняются; OSS-лицензия для собственного кода пока не назначена. [COPYRIGHT](COPYRIGHT.md) · [Third-party notices](THIRD_PARTY_NOTICES.md).
+Авторские права сохраняются; OSS-лицензия для собственного кода пока не назначена. [COPYRIGHT](COPYRIGHT.md) · [SECURITY](SECURITY.md).

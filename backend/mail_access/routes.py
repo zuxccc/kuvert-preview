@@ -7,7 +7,7 @@ import secrets
 from typing import Literal
 
 from fastapi import Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, HTMLResponse
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, StrictBool, ValidationError
 
 from ..auth.oidc import AuthFailure
@@ -32,6 +32,11 @@ class PermissionBundle(BaseModel):
     model_config = ConfigDict(extra="forbid")
     desired: dict[str, StrictBool]
     expected: dict[str, int]
+
+
+class ImageConsent(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    consent: StrictBool
 
 
 class Credential(BaseModel):
@@ -107,6 +112,7 @@ def attach(app, runtime, principal, csrf, require_fresh=None):
         from .synthetic import SyntheticTransports
 
         return {
+            "remote_image_proxy": runtime.image_proxy is not None,
             "synthetic_accounts": isinstance(runtime.transports, SyntheticTransports),
             "read_only": bool(getattr(transport, "read_only", False))
             if runtime.real_mail
@@ -292,6 +298,67 @@ def attach(app, runtime, principal, csrf, require_fresh=None):
     async def disconnect(account_id: str, request: Request):
         runtime.policy.disconnect(await owner(request), account_id)
         return {"revoked": True}
+
+    @app.post("/mail/accounts/{account_id}/messages/{message_id}/images")
+    async def mail_images(account_id: str, message_id: str, request: Request):
+        import anyio
+        context = await owner(request)
+        lease = runtime.policy.lease(context, account_id, ["interactive_read"])
+        consent = await model(request, ImageConsent)
+        if not consent.consent:
+            raise AuthFailure("image_consent_required", 422)
+        if runtime.image_proxy is None:
+            raise AuthFailure("image_proxy_unavailable", 503)
+        slot = runtime.open(lease.workspace_id)
+        with runtime.policy.guard(lease), slot.store.lock:
+            row = slot.store.db.execute("SELECT payload FROM messages WHERE account_id=? AND id=?", (account_id, message_id)).fetchone()
+            value = json.loads(row[0]) if row else {}
+            if not value.get("html_body") or not value.get("remote_images"):
+                raise AuthFailure("resource_not_found", 404)
+        def checkpoint():
+            with runtime.policy.guard(lease):
+                pass
+        try:
+            result = await anyio.to_thread.run_sync(lambda: runtime.image_proxy.render(lease, message_id, value, checkpoint))
+        except AuthFailure:
+            raise
+        except TimeoutError:
+            raise AuthFailure("image_timeout", 504) from None
+        except Exception:
+            raise AuthFailure("images_unavailable", 502) from None
+        await principal(request)
+        with runtime.policy.guard(lease):
+            return result
+
+    @app.get("/mail/accounts/{account_id}/messages/{message_id}/html")
+    async def mail_document(account_id: str, message_id: str, request: Request):
+        from ..mail_html import document, DOCUMENT_POLICY
+        context = await owner(request)
+        lease = runtime.policy.lease(context, account_id, ["interactive_read"])
+        slot = runtime.open(lease.workspace_id)
+        with runtime.policy.guard(lease), slot.store.lock:
+            row = slot.store.db.execute(
+                "SELECT payload FROM messages WHERE account_id=? AND id=?", (account_id, message_id)
+            ).fetchone()
+            value = json.loads(row[0]) if row else {}
+        await principal(request)
+        with runtime.policy.guard(lease):
+            view = request.query_params.get("view")
+            if view:
+                if runtime.image_proxy is None:
+                    raise AuthFailure("image_proxy_unavailable", 503)
+                value["html_body"] = runtime.image_proxy.lookup(view, context, account_id, message_id, runtime.policy.guard)
+            if not value.get("html_body"):
+                raise AuthFailure("resource_not_found", 404)
+            request.state.mail_document = True
+            return HTMLResponse(document(value["html_body"], request.query_params.get("theme"), request.query_params.get("measure", "")), headers={"Content-Security-Policy":DOCUMENT_POLICY})
+
+    @app.get("/mail/accounts/{account_id}/sync-status")
+    async def sync_status(account_id: str, request: Request):
+        context = await owner(request)
+        lease = runtime.policy.lease(context, account_id, ["interactive_read"])
+        with runtime.policy.guard(lease):
+            return dict(runtime.sync_attempts.get((context.user_id, account_id), {"state":"unknown"}))
 
     @app.post("/mail/accounts/{account_id}/jobs/sync", status_code=202)
     async def queue_sync(account_id: str, request: Request):

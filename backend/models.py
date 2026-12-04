@@ -36,8 +36,21 @@ class Message:
     body_unavailable_reason: str | None = None
     size_bytes: int | None = None
 
+    html_body: str | None = None
+    display_body: str | None = None
+
+    remote_images: dict = field(default_factory=dict)
+    image_status: dict = field(default_factory=dict)
+
     def dump(self):
         data = asdict(self)
+        if data.get("html_body") is None:
+            data.pop("html_body", None)
+        if data.get("display_body") is None:
+            data.pop("display_body", None)
+        for field_name in ("remote_images", "image_status"):
+            if not data[field_name]:
+                data.pop(field_name)
         data["from"] = data.pop("sender")
         return data
 

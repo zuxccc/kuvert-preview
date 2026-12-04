@@ -555,3 +555,109 @@ def test_explicit_tls_leaf_preserves_keys_identity_and_existing_data(tmp_path):
     issue_leaf(updated, tmp_path, private)
     assert (tls / "localhost.pem").read_bytes() == leaf_bytes
     assert all(path.read_bytes() == content for path, content in before.items())
+
+
+def test_onboarding_status_is_owner_scoped_csrf_protected_and_reconciles(dev_env):
+    c, d, r, a, b = dev_env
+    configure(a)
+    payload = dict(email='owner@example.test', provider='yandex')
+    def status(actor):
+        return actor.call('POST', '/mail/onboard/status', payload)
+    assert status(a).json() == {'state': 'absent'}
+    assert a.web.post('/mail/onboard/status', json=payload).status_code in {401, 403}
+    result = onboard(a)
+    assert result.status_code == 201
+    assert status(a).json() == {'state': 'connected', 'id': result.json()['id']}
+    assert status(b).json() == {'state': 'absent'}
+    assert c.db.execute('SELECT count(*) FROM connected_accounts').fetchone()[0] == 1
+    assert onboard(a).status_code == 409
+
+
+@pytest.mark.parametrize('protocol', ['imap', 'smtp'])
+def test_slow_onboarding_stays_pending_and_late_success_reconciles(dev_env, protocol):
+    import threading
+    c, d, r, a, b = dev_env
+    configure(a)
+    entered, release = threading.Event(), threading.Event()
+    result = []
+    def delay():
+        entered.set()
+        assert release.wait(5)
+    if protocol == 'imap':
+        d.egress.on_connect = delay
+    else:
+        original = d.egress.smtp_client
+        def smtp(checkpoint):
+            base = original(checkpoint)
+            class Slow(base):
+                def login(self, *args):
+                    delay()
+                    return super().login(*args)
+            return Slow
+        d.egress.smtp_client = smtp
+    worker = threading.Thread(target=lambda: result.append(onboard(a)))
+    worker.start()
+    try:
+        assert entered.wait(5)
+        status = a.call('POST', '/mail/onboard/status', dict(email='owner@example.test', provider='yandex'))
+        assert status.json() == {'state': 'checking'}
+        assert not a.call('GET', '/mail/accounts').json()['accounts'][0]['enabled']
+        assert not c.db.execute('SELECT 1 FROM mail_permissions WHERE enabled=1').fetchone()
+        assert onboard(a).status_code == 409
+    finally:
+        release.set()
+        worker.join(5)
+    assert not worker.is_alive()
+    assert result[0].status_code == 201
+    status = a.call('POST', '/mail/onboard/status', dict(email='owner@example.test', provider='yandex')).json()
+    assert status == {'state': 'connected', 'id': result[0].json()['id']}
+    assert not d.egress.wires and not d.egress.appends
+
+
+@pytest.mark.parametrize('protocol', ['imap', 'smtp'])
+def test_onboarding_deadline_cannot_commit_late_success(dev_env, monkeypatch, protocol):
+    import time
+    from backend.mail_access.probe_budget import ProbeBudget
+    c, d, r, a, b = dev_env
+    configure(a)
+    monkeypatch.setattr('backend.development_routes.ProbeBudget', lambda: ProbeBudget(0.02))
+    if protocol == 'imap':
+        d.egress.on_connect = lambda: time.sleep(0.04)
+    else:
+        original = d.egress.smtp_client
+        def smtp(checkpoint):
+            base = original(checkpoint)
+            class Slow(base):
+                def login(self, *args):
+                    time.sleep(0.04)
+                    return super().login(*args)
+            return Slow
+        d.egress.smtp_client = smtp
+    response = onboard(a)
+    assert response.status_code == 504, response.text
+    assert response.json()['code'] == 'onboarding_timeout'
+    assert not c.db.execute('SELECT 1 FROM connected_accounts').fetchone()
+    assert not c.db.execute('SELECT 1 FROM mail_credentials').fetchone()
+    assert not c.db.execute('SELECT 1 FROM mail_permissions').fetchone()
+    assert a.call('POST', '/mail/onboard/status', dict(email='owner@example.test', provider='yandex')).json() == {'state': 'absent'}
+
+
+def test_pending_restart_reconciliation_is_read_only(dev_env):
+    c, d, r, a, b = dev_env
+    configure(a)
+    pending = r.register(a.p, 'owner@example.test', 'yandex', 'synthetic-only-password', pending=True)
+    before = r.policy.permissions(a.p, pending['id'])
+    result = a.call('POST', '/mail/onboard/status', dict(email='OWNER@example.test', provider='yandex'))
+    assert result.json() == {'state': 'incomplete'}
+    assert r.policy.permissions(a.p, pending['id']) == before
+    assert onboard(a).json()['id'] == pending['id']
+
+
+def test_policy_revoke_during_probe_cannot_enable_account(dev_env):
+    c, d, r, a, b = dev_env
+    configure(a)
+    d.egress.on_connect = lambda: configure(a, 1)
+    assert onboard(a).status_code == 502
+    assert not c.db.execute('SELECT 1 FROM connected_accounts WHERE enabled=1').fetchone()
+    assert not c.db.execute('SELECT 1 FROM mail_credentials').fetchone()
+    assert not d.egress.wires and not d.egress.appends

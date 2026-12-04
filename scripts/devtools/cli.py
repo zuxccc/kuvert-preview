@@ -187,6 +187,7 @@ def distribution():
         candidates = [
             os.environ.get("EM_KEYCLOAK_ARCHIVE", ""),
             str(Path.home() / ".cache/email-messenger/keycloak-26.8.2.tar.gz"),
+            "/tmp/email-messenger-n11-spike/keycloak.tar.gz",
         ]
         archive = next((Path(p) for p in candidates if p and Path(p).is_file()), None)
         if archive is None:

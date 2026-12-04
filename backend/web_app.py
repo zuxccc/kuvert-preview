@@ -1,5 +1,6 @@
 """HTTPS Web BFF; optional owned mail facade, never the public local M1 API."""
 
+from .mail_html import HTML_STYLE_HASH
 from pathlib import Path
 import secrets
 import time
@@ -110,7 +111,7 @@ def create_web_app(config, store, oidc=None, frontend_dir=None, mail_runtime=Non
                 "Pragma": "no-cache",
                 "Referrer-Policy": "no-referrer",
                 "X-Content-Type-Options": "nosniff",
-                "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+                "Content-Security-Policy": response.headers["Content-Security-Policy"] if getattr(request.state, "mail_document", False) else f"default-src 'self'; script-src 'self'; style-src 'self' '{HTML_STYLE_HASH}'; frame-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
                 "Strict-Transport-Security": "max-age=31536000",
             }
         )

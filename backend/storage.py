@@ -142,6 +142,10 @@ class Store:
                         message.body_state == "metadata_only"
                         and (
                             message.body
+                            or message.html_body
+                            or message.display_body
+                            or message.remote_images
+                            or message.image_status
                             or message.attachments
                             or not message.size_bytes
                             or message.size_bytes < 1
@@ -241,6 +245,9 @@ class Store:
                                     body_state="loaded",
                                     body_unavailable_reason=None,
                                 )
+                                for field in ("html_body", "display_body", "remote_images", "image_status"):
+                                    if field in old:
+                                        payload[field] = old[field]
                     available = payload.get("body_state", "loaded") == "loaded"
                     body_loaded += int(available)
                     complete &= available

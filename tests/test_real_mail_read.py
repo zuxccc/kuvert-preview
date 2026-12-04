@@ -460,3 +460,76 @@ def test_revoke_before_login_closes_established_tls_client():
     with pytest.raises(AuthFailure):
         client.login("owner@example.test", "synthetic-only")
     assert closed == [True]
+
+
+def test_sync_status_tracks_late_success_and_rejects_duplicate_and_foreign_owner(real_env):
+    import threading
+    c, r, e, a, b = real_env
+    aa = connect(a).json()['id']
+    a.grant(aa, 'interactive_read')
+    entered, release = threading.Event(), threading.Event()
+    results = []
+    def delay():
+        entered.set()
+        assert release.wait(5)
+    e.on_fetch = delay
+    worker = threading.Thread(target=lambda: results.append(a.call('POST', f'/mail/accounts/{aa}/sync', {})))
+    worker.start()
+    try:
+        assert entered.wait(5)
+        assert a.call('GET', f'/mail/accounts/{aa}/sync-status').json()['state'] == 'running'
+        assert b.call('GET', f'/mail/accounts/{aa}/sync-status').status_code == 404
+        assert a.call('POST', f'/mail/accounts/{aa}/sync', {}).status_code == 409
+        assert a.call('GET', f'/mail/accounts/{aa}/chats').status_code == 200
+    finally:
+        release.set()
+        worker.join(5)
+    assert not worker.is_alive() and results[0].status_code == 200
+    assert a.call('GET', f'/mail/accounts/{aa}/sync-status').json()['state'] == 'succeeded'
+    a.grant(aa, 'interactive_read', False)
+    assert a.call('GET', f'/mail/accounts/{aa}/sync-status').status_code == 403
+
+
+@pytest.mark.parametrize('error,code', [(TimeoutError(), 'sync_timeout'), (socket.gaierror(), 'sync_dns_failed'), (ConnectionError(), 'sync_network_failed')])
+def test_sync_errors_are_classified_without_deleting_cached_history(real_env, error, code):
+    c, r, e, a, b = real_env
+    aa = connect(a).json()['id']
+    a.grant(aa, 'interactive_read')
+    assert a.call('POST', f'/mail/accounts/{aa}/sync', {}).status_code == 200
+    before = a.call('GET', f'/mail/accounts/{aa}/chats').json()
+    def fail():
+        raise error
+    e.on_connect = fail
+    response = a.call('POST', f'/mail/accounts/{aa}/sync', {})
+    assert response.status_code == 502 and response.json()['code'] == code
+    after = a.call('GET', f'/mail/accounts/{aa}/chats').json()
+    assert after['chats'] == before['chats']
+    assert after['coverage'] == 'stale'
+    state = a.call('GET', f'/mail/accounts/{aa}/sync-status').json()
+    assert state['state'] == 'failed' and state['code'] == code
+    assert len(state['operation_id']) == 36
+
+
+def test_sync_deadline_rejects_late_snapshot_without_erasing_cache(real_env, monkeypatch):
+    import time
+    from backend.mail_access.probe_budget import ProbeBudget
+    c, r, e, a, b = real_env
+    aa = connect(a).json()['id']
+    a.grant(aa, 'interactive_read')
+    assert a.call('POST', f'/mail/accounts/{aa}/sync', {}).status_code == 200
+    before = a.call('GET', f'/mail/accounts/{aa}/chats').json()['chats']
+    monkeypatch.setattr('backend.mail_access.runtime.ProbeBudget', lambda _: ProbeBudget(0.01))
+    e.on_fetch = lambda: time.sleep(0.03)
+    response = a.call('POST', f'/mail/accounts/{aa}/sync', {})
+    assert response.status_code >= 400 and response.json()['code'] == 'sync_timeout'
+    assert a.call('GET', f'/mail/accounts/{aa}/chats').json()['chats'] == before
+
+
+def test_sync_operation_correlation_is_validated_and_does_not_leak_execution_lock(real_env):
+    c, r, e, a, b = real_env
+    aa = connect(a).json()['id']
+    a.grant(aa, 'interactive_read')
+    assert a.call('POST', f'/mail/accounts/{aa}/sync', {'operation_id':'invalid'}).status_code == 422
+    operation = '12345678-1234-4234-8234-123456789abc'
+    assert a.call('POST', f'/mail/accounts/{aa}/sync', {'operation_id':operation}).status_code == 200
+    assert a.call('GET', f'/mail/accounts/{aa}/sync-status').json()['operation_id'] == operation

@@ -365,3 +365,89 @@ button.destructive:disabled,.ui-dialog button.destructive:disabled {opacity:1;co
 .connection-status {display:block;margin:0 16px 8px;padding:4px 0;color:var(--warning);font-size:12px;line-height:1.4;}
 
 .ui-dialog .settings-content>small {color:var(--muted);}
+.mail-html {display:block;width:100%;height:280px;min-width:0;border:1px solid var(--line);border-radius:8px;background:var(--panel);color-scheme:inherit;}
+.mail-reading-controls {display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:8px 0;}
+.mail-reading-controls button {padding:4px 8px;color:var(--accent);border:1px solid var(--line);}
+.mail-reading-controls small {color:var(--muted);font-size:12px;}
+.message-body {white-space:break-spaces;tab-size:4;overflow-wrap:anywhere;}
+
+/* Reading owns the remaining viewport; only history/editor panels scroll. */
+.conversation {min-height:0;overflow:hidden;}
+.conversation-header {height:56px;min-height:56px;flex-shrink:0;padding:6px 16px;}
+.history-toolbar {height:34px;min-height:34px;flex-shrink:0;padding:0 16px;}
+.message-history {min-height:0;flex:1;overflow:auto;overscroll-behavior:contain;padding:12px 16px;gap:8px;}
+.message {flex-shrink:0;}
+.composer-area {padding:6px 16px;max-height:45dvh;overflow-y:auto;overscroll-behavior:contain;}
+.compose-module {padding:8px;}
+.composer-context {padding-bottom:4px;}
+.compose-module .draft-fields {gap:6px;margin-bottom:4px;padding-bottom:4px;}
+.compose-module .draft-fields input,.compose-module .draft-fields select {min-height:28px;padding-top:2px;padding-bottom:2px;}
+.compose-module .composer {padding:0;}
+.compose-module .composer textarea {min-height:30px;max-height:min(144px,22dvh);line-height:1.45;resize:none;overflow-y:auto;}
+.compose-module .composer-toolbar {min-height:40px;padding-top:2px;}
+.sync-result {padding:6px 12px;font-size:12px;color:var(--muted);}
+.sync-result button {display:block;text-decoration:underline;padding:4px 0;}
+@media (max-width:700px) {.conversation-header{height:52px;min-height:52px;padding:4px 12px;}.message-history{padding:10px 12px;}.composer-area{padding:4px 10px;}.compose-module{padding:6px;}}
+
+/* HTML mail uses available card width; fixed mail layouts scroll inside the sandbox. */
+.message:has(>.mail-html),.message:has(>.mail-html-viewer) {width:100%;max-width:min(100%,960px);min-width:0;}
+.mail-html {height:320px;max-width:100%;}
+@media (max-width:700px) {.mail-html{height:300px;}}
+
+/* K3.1.2: shared messenger input; metadata stays above the pill. */
+.compose-module {border:0;background:transparent;padding:0;}
+.compose-module .composer-context {gap:8px;font-size:11px;padding:0 4px 2px;}
+.compose-module .draft-fields {border:0;padding:0 4px;margin:0;gap:6px;}
+.compose-module .composer-toolbar {min-height:20px;padding:0 4px 2px;gap:6px;}
+.durable-composer .compose-module .composer-toolbar .icon-button {width:24px;height:24px;min-height:24px;}
+.compose-module .composer {position:relative;display:flex;align-items:flex-end;gap:8px;min-height:52px;padding:8px 8px 8px 16px;border:1px solid var(--border-default);border-radius:26px;background:var(--reading);}
+.compose-module .composer:focus-within {border-color:var(--focus);}
+.compose-module .composer textarea {flex:1;min-width:0;min-height:30px;padding:3px 0;border-radius:0;background:transparent;}
+.compose-module .composer textarea:focus-visible {outline:none!important;}
+.durable-composer .compose-module .composer>.send-button {position:static;display:grid;place-items:center;flex:0 0 36px;width:36px;height:36px;min-height:36px;border-radius:50%;}
+.composer-area {padding-bottom:6px;}
+.draft-status:empty {display:none;}
+
+.message {position:relative;align-self:flex-start;width:fit-content;overflow:visible;}
+.message.outgoing {align-self:flex-end;}
+.message::before {content:"";position:absolute;bottom:15px;left:-5px;width:9px;height:9px;background:var(--panel);border-left:1px solid var(--line);border-bottom:1px solid var(--line);transform:rotate(45deg);pointer-events:none;}
+.message.outgoing::before {left:auto;right:-5px;background:var(--outgoing);border:0;border-top:1px solid var(--line);border-right:1px solid var(--line);}
+.mail-image-controls {font-size:12px;color:var(--muted);margin:4px 0 8px;}
+.mail-image-controls summary {cursor:pointer;}
+.mail-image-controls small {display:block;margin:4px 0;}
+.mail-image-controls button {border:1px solid var(--border-default);border-radius:6px;padding:4px 8px;margin:4px 0;}
+
+/* K3.1.3: one wrapping context row, no reserved empty save-status row. */
+.composer-meta {display:flex;align-items:center;flex-wrap:wrap;gap:0 10px;padding:0 4px 2px;min-width:0;}
+.composer-meta .composer-context {flex:0 1 auto;padding:0;min-width:0;line-height:24px;}
+.composer-meta .composer-context>span:first-child {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%;}
+.composer-meta .keyboard-hint {display:none;}
+.compose-module .composer-meta .draft-fields {flex:1 1 100px;padding:0;min-width:0;}
+.compose-module .composer-meta .draft-fields label.active-topic {flex:1 1 90px;min-width:0;gap:0;}
+.compose-module .composer-meta .active-topic select {min-height:24px;height:24px;padding-top:0;padding-bottom:0;font-size:12px;}
+.compose-module .composer-meta .composer-toolbar {flex:0 1 auto;margin-left:auto;min-height:0;padding:0;}
+.compose-module .composer-meta .composer-toolbar small:empty {display:none;}
+.composer-meta:has([aria-label="Получатель"]) .draft-fields,.composer-meta:has([aria-label="Тема письма"]) .draft-fields {flex-basis:100%;}
+.compose-module .composer {min-height:50px;padding:7px 7px 7px 15px;}
+.composer-area {padding-top:4px;padding-bottom:4px;}
+@media (max-width:700px) {.composer-meta {gap:0 6px;}.composer-meta .composer-context {flex-basis:100%;font-size:10px;line-height:18px;}.compose-module .composer-meta .composer-toolbar {font-size:10px;}}
+.composer-meta:not(:has([aria-label="Получатель"],[aria-label="Тема письма"])) {display:grid;grid-template-columns:minmax(0,1fr) minmax(80px,1fr) auto;}
+.composer-meta .composer-toolbar-actions:empty {display:none;}
+@media (max-width:700px) {.composer-meta:not(:has([aria-label="Получатель"],[aria-label="Тема письма"])) .composer-context {grid-column:1 / -1;}}
+.composer-meta:not(:has([aria-label="Получатель"],[aria-label="Тема письма"])) .composer-toolbar {grid-column:3;}
+@media (max-width:700px) {.composer-meta:not(:has([aria-label="Получатель"],[aria-label="Тема письма"])) .draft-fields {grid-column:1 / 3;}}
+.composer-meta>.compose-destination {grid-column:1 / -1;}
+
+/* HTML scrolls vertically with history after a validated measurement. */
+.message:has(>.mail-html-viewer) {max-width:100%;}
+.mail-html-viewer {width:100%;min-width:0;max-width:100%;}
+.mail-html-viewer .mail-html {display:block;width:100%;max-width:100%;border:1px solid var(--border-default);border-radius:8px;}
+.mail-viewer-actions {display:flex;justify-content:flex-end;min-width:0;padding-top:2px;}
+.mail-viewer-actions button {display:inline-flex;align-items:center;gap:4px;padding:3px 6px;font-size:11px;color:var(--muted);}
+.mail-html-viewer>small {display:block;color:var(--muted);font-size:11px;margin-top:4px;}
+
+/* Let tabs determine toolbar height; 36px controls cannot fit a fixed 34px row. */
+.history-toolbar {height:auto;min-height:0;align-items:stretch;}
+.history-toolbar .view-switch {height:auto;align-items:stretch;}
+.history-toolbar .view-switch button {min-height:40px;line-height:1.5;padding:8px 2px 6px;display:flex;align-items:center;}
+.composer-area {padding-bottom:calc(14px + env(safe-area-inset-bottom,0px));}

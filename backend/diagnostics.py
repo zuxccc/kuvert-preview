@@ -4,6 +4,7 @@ import contextvars
 import imaplib
 import json
 import logging
+import socket
 import sqlite3
 import ssl
 import time
@@ -38,6 +39,7 @@ REASONS = {
     "network_timeout",
     "connection_lost",
     "network_io",
+    "dns_failed",
     "tls_verification_failed",
     "tls_failed",
     "authentication_failed",
@@ -101,6 +103,8 @@ def classify(exc, stage):
             if isinstance(nested, ssl.SSLError):
                 return "tls", "tls_failed"
             nested = nested.__cause__ or nested.__context__
+    if isinstance(exc, socket.gaierror):
+        return "network", "dns_failed"
     if isinstance(exc, TimeoutError):
         return "timeout", "network_timeout"
     if isinstance(exc, ssl.SSLCertVerificationError):

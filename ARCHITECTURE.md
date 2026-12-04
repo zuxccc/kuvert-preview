@@ -1,28 +1,26 @@
-# Архитектура
+# Архитектура Web Preview
 
 ```mermaid
 flowchart LR
-  UI[Shared React App / DurableComposer] --> W[Web session transport]
-  UI --> T[Tauri native commands]
-  W --> B[HTTPS FastAPI BFF]
-  B --> P[PrincipalContext / MailPolicy / WorkspaceResolver]
-  P --> S[Owner-bound server Mail Core]
-  T --> IPC[Private inherited pipes]
-  IPC --> L[Local Python Mail Core]
-  S --> M[Allowed IMAP / SMTP providers]
-  L --> M
-  B --> K[Keycloak OIDC/MFA]
-  T --> K
+  UI[React: чаты / composer / чтение] --> B[HTTPS FastAPI BFF]
+  B --> K[Keycloak: OIDC / MFA]
+  B --> P[Principal / workspace / grants / epochs]
+  P --> M[Общий Python Mail Core]
+  M --> S[SQLite: кеш / drafts / Outbox / Sent]
+  M --> I[Разрешённые IMAP / SMTP endpoints]
+  UI --> H[Opaque HTML iframe: sandbox allow-scripts]
 ```
 
-`backend/` содержит общий MIME/provider/threading, contact projections, drafts, Outbox/Sent и SQLite. Web и Desktop не имеют отдельных send engines. Shared frontend — `App`, `DurableComposer`, settings и message UI; platform boundaries — `web-api.ts`, `WebProfile`, `desktop.ts`, `DesktopProfile`.
+Mail Core переиспользуется: нет второго Web send engine. Контакт объединяет разговор, а Message-ID/In-Reply-To/References сохраняют самостоятельные email-ветки. Subjects одинакового текста не объединяют цепочки. Inbox/Dialogs — проекции, а сведения о серверных папках не являются произвольным folder browser.
 
-Личный чат группируется по контакту; email thread сохраняет Message-ID/In-Reply-To/References. Subjects одинакового текста не объединяют цепочки. Inbox/Dialogs — projections; сведения о серверных папках не являются произвольным folder browser.
+Web использует opaque HttpOnly cookies и server-side OIDC/refresh credentials. Idle30мин; технические credentials≤300с; Remember Me≤30дней в пределах действительной IdP-сессии. CSRF, introspection, owner/workspace/account checks, grants/epochs и session/generation fences ограждают поздние ответы. При недоступном IdP авторизация не обходится.
 
-Web проверяет IdP/session/device, CSRF/Origin, owner и purpose grants/epochs. Browser не задаёт владельца и не получает provider credentials. Active idle30мин, технические credentials≤300с, remembered login≤30дней в пределах действительных IdP deadlines. Rotation/family и `X-EM-Session` ограждают поздние ответы.
+Синхронизация имеет отдельный bounded lifecycle: IMAP/DNS/connect/TLS ограничены бюджетом; один mailbox sync не запускается параллельно; потерянный ответ проверяется по correlation status, а не повторным POST. Onboarding тоже имеет отдельный timeout и reconciliation.
 
-Desktop запускает локальный packaged Python sidecar через private pipe IPC, без HTTP fallback. Instance/workspace generation и lock защищают ownership. Mail/SQLite/provider connections локальны. Native OIDC использует system browser/PKCE/state/nonce/MFA; workspace связан с проверенным issuer/sub. Локальная почта не требует облачного входа.
+Черновики используют CAS/revisions и opt-in browser recovery. Immutable send source/MIME и исходный UUID связаны с Outbox; неизвестные SMTP/APPEND результаты не превращаются в обычный failed и не повторяются автоматически. SMTP accepted и Sent persisted различаются.
 
-Draft revisions/CAS и immutable send source/MIME с original UUID сохраняются в SQLite. Outbox и Sent evidence независимы: accepted SMTP не означает доставку или успешный APPEND. HTTP timeout не доказывает, что письмо не принято; unknown не разрешает blind retry. Полный outgoing MIME≤15МиБ проверяется до DATA, incoming и QA budgets отдельны.
+HTML — отдельная display projection, исходные MIME/долговечные отправки не переписываются ради оформления. Sanitizer сохраняет безопасные таблицы/inline CSS и bounded CID PNG/JPEG. Owner-guarded HTML endpoint имеет собственный CSP: только фиксированный SHA-256-хэш измерителя, без sender JS/handlers/eval/remote resources. Iframe имеет только `allow-scripts`, без same-origin. Parent получает только размеры и correlation ID, проверяя source/origin/schema/bounds. ResizeObserver меняет высоту; обычная вертикальная прокрутка принадлежит истории. Отказ/очень большая высота/сложность дают явный fallback.
 
-Desktop cache сейчас plaintext; Web сохраняет mail content/drafts/evidence и encrypted credentials. Browser recovery — opt-in plaintext IndexedDB с user/workspace/account namespaces; appearance preference отдельно от mail/auth. [Security](SECURITY.md).
+Внешний relay по умолчанию выключен. Предусмотренный optional pipeline имеет SSRF/DNS/TLS/redirect/resource/owner/consent ограничения, но не включается самим наличием кода. Уникальный URL может сообщить отправителю об открытии даже через отдельный relay.
+
+Экспорт ориентирован на Web. Native delivery/installer/workflows исключены. Некоторые platform seams и backend helpers сохранены ради shared типов и device/isolation contract tests; они не делают этот репозиторий готовым Desktop-продуктом. [SOURCE_INVENTORY](SOURCE_INVENTORY.md).

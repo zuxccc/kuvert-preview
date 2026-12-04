@@ -18,6 +18,8 @@ npm run build --prefix frontend
 Загрузите официальный Keycloak26.8.2 archive с проверкой происхождения. При первой подготовке задайте путь к нему; launcher не скачивает архив автоматически:
 
 ```sh
+# Только для новой отдельной среды, не смена существующего runtime:
+export EM_DEV_ROOT="$HOME/.local/share/kuvert-preview-dev"
 export EM_KEYCLOAK_ARCHIVE=/absolute/path/keycloak-26.8.2.tar.gz
 ./scripts/dev up
 ```
@@ -47,7 +49,7 @@ Launcher сам готовит постоянный loopback runtime, ключи
 
 ## Частые ошибки
 
-- **Нет `.venv`/модуля:** выполните установку requirements в указанном окружении. Для Windows IPC tests нужен отдельный optional keyring dependency; Web сам по себе его не требует.
+- **Нет `.venv`/модуля:** выполните установку requirements в указанном окружении. Для части контрактных тестов нужен optional keyring dependency; сами тесты используют fake/fail backend. Web не требует OS vault.
 - **Нет Java/Keycloak:** проверьте Java21+, точную версию и `EM_KEYCLOAK_ARCHIVE`.
 - **Сертификат не доверен:** настройте доверие CA для BFF и IdP, не используйте insecure flags.
 - **Порт занят/сервис не готов:** `status`/`doctor`; не удаляйте runtime в качестве исправления.
@@ -55,3 +57,8 @@ Launcher сам готовит постоянный loopback runtime, ключи
 - **Почта/отправка запрещена:** проверьте consent, grants и policy через UI. Не меняйте recipient/provider/TLS ограничения вручную ради обхода.
 
 Установка frontend с чистого каталога проверялась offline. Полное fresh Python/Keycloak provisioning здесь не объявляется проверенным: для него нужны доступные dependency sources, Java и archive. Это development setup, не инструкция публичного deployment.
+
+
+HTML viewer и компактный composer доступны после build. При неотвечающей синхронизации приложение проверяет состояние операции, не запускайте повторные запросы вслепую. Изображения HTTPS останутся заблокированными без отдельно согласованного relay; CID PNG/JPEG поддерживаются в пределах лимитов. Это ожидаемые ограничения, не повод отключать CSP.
+
+Для ознакомления без ящика/IdP доступны сохранённые screenshots и synthetic DOM harness: [DEVELOPMENT](DEVELOPMENT.md).
