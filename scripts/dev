@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+if [ ! -x "$ROOT/.venv/bin/python" ]; then
+  echo 'Нет .venv. Выполните установку зависимостей по Developer Setup.' >&2
+  exit 1
+fi
+cd "$ROOT"
+exec "$ROOT/.venv/bin/python" "$ROOT/scripts/devtools/cli.py" "$@"

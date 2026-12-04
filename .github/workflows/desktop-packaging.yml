@@ -1,0 +1,78 @@
+name: Desktop packaging only
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_run_id:
+        description: Completed Desktop Windows x64 run with a verified Portable TEST artifact
+        required: true
+        type: string
+      source_commit:
+        description: Exact 40-character source commit of that run
+        required: true
+        type: string
+      legacy_patching_diagnostic:
+        description: Reproduce old Tauri patching (diagnostics only; strict SHA256 still blocks installer)
+        default: false
+        type: boolean
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: desktop-packaging-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  package:
+    # Source-only preview: no binary artifacts until a separate runtime/license gate.
+    if: ${{ false }}
+    runs-on: windows-2022
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      PYTHONUTF8: '1'
+      PIP_DISABLE_PIP_VERSION_CHECK: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12.10'
+          architecture: x64
+      - name: Validate source, restore verified binaries and run packaging gates
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN_ID: ${{ inputs.source_run_id }}
+          SOURCE_COMMIT: ${{ inputs.source_commit }}
+          LEGACY_PATCHING: ${{ inputs.legacy_patching_diagnostic }}
+        run: |
+          $runId = $env:SOURCE_RUN_ID
+          $commit = $env:SOURCE_COMMIT
+          $legacy = $env:LEGACY_PATCHING -eq 'true'
+          if ($env:GITHUB_EVENT_NAME -eq 'push') {
+            $request = Get-Content '.github/desktop-packaging-request.json' -Raw | ConvertFrom-Json
+            $runId = [string]$request.source_run_id
+            $commit = [string]$request.source_commit
+            $legacy = $request.legacy_patching_diagnostic -eq $true
+          }
+          ./scripts/desktop/repackage-windows.ps1 -SourceRunId $runId -SourceCommit $commit -PythonExecutable (Get-Command python).Source -LegacyPatchingDiagnostic:$legacy
+      - name: Upload installer only after all strict gates
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: email-messenger-repackaged-windows-x64-${{ github.sha }}-${{ github.run_attempt }}
+          path: desktop/target/ci-artifacts/installer/*
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+      - name: Upload sanitized diagnostics even when installer is rejected
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-packaging-reports-${{ github.sha }}-${{ github.run_attempt }}
+          path: desktop/target/ci-reports/*.json
+          if-no-files-found: warn
+          retention-days: 14

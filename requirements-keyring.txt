@@ -1,0 +1,3 @@
+# Optional: only recognized OS-protected keyring backends are accepted.
+# Linux also needs a running/unlocked Secret Service; never use keyrings.alt.
+keyring>=25,<26

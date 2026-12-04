@@ -1,0 +1,12 @@
+-r requirements.txt
+keyring==25.7.0
+pyinstaller==6.22.3
+pyinstaller-hooks-contrib==2026.10
+altgraph==0.17.5
+setuptools==84.2.1
+
+# Optional profile login uses the same reviewed OIDC stack as Web.
+Authlib==1.9.10
+cryptography==50.0.2
+cffi==2.1.1
+pycparser==3.12

@@ -1,0 +1,1 @@
+Email Messenger candidate build: local version; Conan removed; OpenSSL 3.5.9 from pinned source; no upstream C/SQLCipher algorithm changes. Not an upstream binary or FIPS-certified build.

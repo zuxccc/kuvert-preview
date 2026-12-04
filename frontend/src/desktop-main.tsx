@@ -1,0 +1,10 @@
+import {initializeAppearance} from './appearance';
+import React from 'react';
+import ReactDOM from 'react-dom/client';
+import DesktopProfile from './DesktopProfile';
+import {installDesktopTransport} from './desktop';
+import './style.css';
+installDesktopTransport();
+import './kuvert.css';
+initializeAppearance();
+ReactDOM.createRoot(document.getElementById('root')!).render(<React.StrictMode><DesktopProfile /></React.StrictMode>);

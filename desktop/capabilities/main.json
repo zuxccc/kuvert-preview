@@ -1,0 +1,11 @@
+{
+  "identifier": "main",
+  "description": "Local application window only; no filesystem/shell/HTTP plugins",
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten"
+  ]
+}
